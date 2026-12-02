@@ -9,22 +9,42 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import NamedTuple
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
 # Determine environment first
 _RAW_ENV = os.environ.get("APP_ENV", os.environ.get("ENV", "development")).lower().strip()
 APP_ENV = "production" if _RAW_ENV in ("prod", "production") else ("staging" if _RAW_ENV == "staging" else "development")
 
+
+def _resolve_env_file(filename: str) -> Path:
+    cwd_path = Path(filename)
+    return cwd_path if cwd_path.exists() else _PROJECT_ROOT / filename
+
+
 # Cascade load env files: .env.<APP_ENV> takes precedence over .env
-_ENV_FILE = f".env.{APP_ENV}"
-if os.path.exists(_ENV_FILE):
+_ENV_FILE = _resolve_env_file(f".env.{APP_ENV}")
+if _ENV_FILE.exists():
     load_dotenv(_ENV_FILE, override=True)
-load_dotenv(".env")
+_BASE_ENV_FILE = _resolve_env_file(".env")
+if _BASE_ENV_FILE.exists():
+    load_dotenv(_BASE_ENV_FILE)
 
 _PLACEHOLDER_PREFIXES = ("your_", "YOUR_", "your-project-id", "placeholder_")
+
+GEMINI_GENERATION_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+)
+GEMINI_TIMEOUT_MS = 15_000
 
 
 def _is_placeholder(val: str) -> bool:
@@ -36,6 +56,11 @@ def _is_placeholder(val: str) -> bool:
         or "your-project-id" in val_strip
         or "your_supabase" in val_strip
     )
+
+
+def is_valid_api_key(val: str) -> bool:
+    """Return True when an API key is non-empty and not a template placeholder."""
+    return bool(val and val.strip()) and not _is_placeholder(val)
 
 
 class Settings(NamedTuple):

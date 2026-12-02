@@ -46,6 +46,11 @@ class TestParseAcousticJson:
         with pytest.raises(Exception):
             parse_acoustic_json(payload)
 
+    def test_non_finite_json_is_rejected(self):
+        payload = json.dumps({**{k: 0.0 for k in EXPECTED_KEYS}, "bass": float("nan")})
+        with pytest.raises(Exception):
+            parse_acoustic_json(payload)
+
 
 # ---------------------------------------------------------------------------
 # infer_target_profile — with mocked API
@@ -95,3 +100,26 @@ class TestInferTargetProfile:
         from backend.infer import infer_target_profile
         result = infer_target_profile("")
         assert isinstance(result, dict)
+
+    def test_blank_query_skips_gemini_api(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyFakeButFormatCorrect12345678")
+        monkeypatch.setattr(
+            "backend.infer.call_gemini_api",
+            lambda *_args: pytest.fail("blank query should not call Gemini API"),
+        )
+        from backend.infer import infer_target_profile
+        assert infer_target_profile("   ") == DEFAULT_PROFILE
+
+    def test_negative_sibilance_risk_is_clamped(self, monkeypatch):
+        payload = json.dumps({**{k: 0.0 for k in EXPECTED_KEYS}, "sibilance_risk": -3.0})
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyFakeButFormatCorrect12345678")
+        monkeypatch.setattr("backend.infer.call_gemini_api", lambda _p, _k: payload)
+        from backend.infer import infer_target_profile
+        result = infer_target_profile("no sibilance unique query")
+        assert result["sibilance_risk"] == 0.0
+
+    def test_retired_gemini_2_models_not_configured(self):
+        from backend.infer import _MODELS_TO_TRY
+        assert "gemini-2.0-flash" not in _MODELS_TO_TRY
+        assert "gemini-2.0-flash-lite" not in _MODELS_TO_TRY
+        assert len(_MODELS_TO_TRY) > 0

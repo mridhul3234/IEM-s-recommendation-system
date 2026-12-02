@@ -5,9 +5,10 @@ Encapsulates data fetching from Supabase and business-logic filters.
 """
 
 import logging
+import math
 import numpy as np
 
-from .embed import embed_texts
+from .embed import EMBEDDING_DIMENSION, embed_texts
 from .features import to_vector
 from .data_manager import data_manager
 
@@ -51,17 +52,27 @@ def _records_to_candidates(records: list[dict]) -> tuple[list, list, np.ndarray,
 
         iems_data.append((record["name"], features))
         descriptions.append(str(record.get("description") or ""))
-        parsed_embeddings.append(parse_embedding(record.get("embedding")))
+        emb = parse_embedding(record.get("embedding"))
+        if emb is not None and len(emb) != EMBEDDING_DIMENSION:
+            logger.warning(
+                "Ignoring embedding with unexpected dimension %d for %r; re-embedding description.",
+                len(emb), record.get("name"),
+            )
+            emb = None
+        parsed_embeddings.append(emb)
 
     if not iems_data:
-        return [], [], np.empty((0, 10)), np.empty((0, 384))
+        return [], [], np.empty((0, 10)), np.empty((0, EMBEDDING_DIMENSION))
 
-    if all(emb is not None for emb in parsed_embeddings):
-        corpus_embeddings = np.asarray(parsed_embeddings, dtype=float)
-    else:
-        corpus_embeddings = embed_texts(descriptions)
+    missing_indices = [i for i, emb in enumerate(parsed_embeddings) if emb is None]
+    if missing_indices:
+        missing_descriptions = [descriptions[i] for i in missing_indices]
+        embedded_missing = embed_texts(missing_descriptions)
+        for idx, vec in zip(missing_indices, embedded_missing):
+            parsed_embeddings[idx] = vec
 
-    return iems_data, descriptions, np.asarray(vectors), np.asarray(corpus_embeddings)
+    corpus_embeddings = np.asarray(parsed_embeddings, dtype=float)
+    return iems_data, descriptions, np.asarray(vectors), corpus_embeddings
 
 
 
@@ -142,9 +153,16 @@ def filter_by_price_tier(
     filtered_indices: list[int] = []
 
     for i, (name, feats) in enumerate(iems_data):
+        raw_price = feats.get("price") if isinstance(feats, dict) else None
         try:
-            price = float(feats["price"]) if isinstance(feats, dict) else None
+            price = (
+                float(raw_price)
+                if raw_price is not None and not isinstance(raw_price, bool)
+                else None
+            )
         except (ValueError, TypeError):
+            price = None
+        if price is not None and not math.isfinite(price):
             price = None
 
         # An absent price is not evidence that an IEM is cheap. It is excluded

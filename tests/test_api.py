@@ -130,6 +130,31 @@ class TestSearchEndpoint:
             price = item["features"].get("price", 0)
             assert price < 500, f"Expected price < 500, got {price}"
 
+    def test_price_tier_handles_unpriced_local_items(self, client, monkeypatch):
+        from backend import data_manager as dm
+        unpriced = [
+            ("Local IEM A", {k: v for k, v in MOCK_FEATURES.items() if k != "price"}),
+            ("Local IEM B", {k: v for k, v in MOCK_FEATURES.items() if k != "price"}),
+        ]
+        monkeypatch.setattr(dm.data_manager, "iems", unpriced)
+        monkeypatch.setattr(dm.data_manager, "descriptions", ["desc a", "desc b"])
+        monkeypatch.setattr(dm.data_manager, "corpus_vectors", np.zeros((2, 10)))
+        monkeypatch.setattr(dm.data_manager, "corpus_embeddings", np.zeros((2, 384)))
+
+        res = client.get("/search?q=warm&price_tier=cheaper")
+        assert res.status_code == 200
+        assert res.json()["results"] == []
+
+    def test_zero_corpus_embeddings_return_finite_scores(self, client, monkeypatch):
+        from backend import data_manager as dm
+        monkeypatch.setattr(dm.data_manager, "corpus_embeddings", np.zeros((len(MOCK_IEM_DATA), 384)))
+        res = client.get("/search?q=warm+bass")
+        assert res.status_code == 200
+        for item in res.json()["results"]:
+            assert np.isfinite(item["score"])
+            assert np.isfinite(item["semantic_score"])
+            assert np.isfinite(item["acoustic_score"])
+
     def test_security_headers(self, client):
         res = client.get("/search?q=test")
         assert res.headers.get("X-Frame-Options") == "DENY"

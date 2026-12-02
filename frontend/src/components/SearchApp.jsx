@@ -86,27 +86,38 @@ export default function SearchApp() {
   const [hasSearched, setHasSearched] = useState(false);
   const [currentTopK, setCurrentTopK] = useState(INITIAL_TOP_K);
   const [hasMore, setHasMore] = useState(true);
+  const [isEqSearch, setIsEqSearch] = useState(false);
   const [compareCart, setCompareCart] = useState([]);
   const [compareNotice, setCompareNotice] = useState(null);
 
   const abortControllerRef = useRef(null);
 
-  const { cheaperResults, costlierResults, rankMap } = useMemo(() => {
+  const { resultGroups, rankMap } = useMemo(() => {
     const cheaper = [];
     const costlier = [];
+    const unpriced = [];
     const ranks = new Map();
 
     results.forEach((res, index) => {
       ranks.set(res.name, index + 1);
-      const priceVal = parseFloat(res.features?.price || 0);
-      if (priceVal > 0 && priceVal < 500) {
+      const rawPrice = res.features?.price;
+      const priceVal = rawPrice !== undefined && rawPrice !== null ? parseFloat(rawPrice) : NaN;
+      if (Number.isFinite(priceVal) && priceVal > 0 && priceVal < 500) {
         cheaper.push(res);
-      } else {
+      } else if (Number.isFinite(priceVal) && priceVal >= 500) {
         costlier.push(res);
+      } else {
+        unpriced.push(res);
       }
     });
 
-    return { cheaperResults: cheaper, costlierResults: costlier, rankMap: ranks };
+    const groups = [
+      { key: 'cheaper', title: 'Cheaper Picks', subtitle: 'Under $500', items: cheaper },
+      { key: 'costlier', title: 'Costlier Picks', subtitle: '$500+', items: costlier },
+      { key: 'unpriced', title: 'Measured Picks', subtitle: 'Price Unlisted', items: unpriced },
+    ].filter((g) => g.items.length > 0);
+
+    return { resultGroups: groups, rankMap: ranks };
   }, [results]);
 
   // Restore search state from sessionStorage on mount
@@ -125,6 +136,7 @@ export default function SearchApp() {
         if (data.inferredFeatures) setInferredFeatures(data.inferredFeatures);
         if (data.currentTopK) setCurrentTopK(data.currentTopK);
         if (data.hasMore !== undefined) setHasMore(data.hasMore);
+        if (data.isEqSearch !== undefined) setIsEqSearch(Boolean(data.isEqSearch));
 
         if (data.scrollY) {
           setTimeout(() => {
@@ -147,6 +159,7 @@ export default function SearchApp() {
         inferredFeatures,
         currentTopK,
         hasMore,
+        isEqSearch,
         scrollY: window.scrollY,
         ...overrides
       };
@@ -166,6 +179,7 @@ export default function SearchApp() {
     abortControllerRef.current = new AbortController();
 
     setHasSearched(true);
+    setIsEqSearch(isEqMode);
 
     if (isLoadMore) {
       setLoadingMore(true);
@@ -215,6 +229,7 @@ export default function SearchApp() {
         inferredFeatures: data.inferred_features,
         currentTopK: targetTopK,
         hasMore: moreAvailable,
+        isEqSearch: isEqMode,
         scrollY: window.scrollY
       });
 
@@ -242,20 +257,20 @@ export default function SearchApp() {
 
   const handlePriceTierChange = (tier) => {
     setPriceTier(tier);
-    if (query.trim()) {
-      runSearch(query, INITIAL_TOP_K, false, tier);
+    if (query.trim() || isEqSearch) {
+      runSearch(query, INITIAL_TOP_K, false, tier, isEqSearch);
     }
   };
 
   const handleFormSubmit = (e) => {
     e?.preventDefault();
     if (!query.trim()) return;
-    runSearch(query, INITIAL_TOP_K, false, priceTier);
+    runSearch(query, INITIAL_TOP_K, false, priceTier, false);
   };
 
   const handleSuggestMore = () => {
     const nextTopK = currentTopK + STEP_TOP_K;
-    runSearch(query, nextTopK, true, priceTier);
+    runSearch(query, nextTopK, true, priceTier, isEqSearch);
   };
 
   const handleToggleCompare = (iemName) => {
@@ -479,13 +494,13 @@ export default function SearchApp() {
                 <ErrorBoundary>
                   <div className="space-y-16">
                     
-                    {cheaperResults.length > 0 && (
-                      <div>
+                    {resultGroups.map((group) => (
+                      <div key={group.key}>
                         <h3 className="font-display text-2xl font-light text-textPrimary tracking-wide mb-8 border-b border-white/10 pb-4">
-                          Cheaper Picks <span className="text-textMuted text-lg ml-2 font-body">Under $500</span>
+                          {group.title} <span className="text-textMuted text-lg ml-2 font-body">{group.subtitle}</span>
                         </h3>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                          {cheaperResults.map((res) => (
+                          {group.items.map((res) => (
                             <ResultCard 
                               key={res.name} 
                               result={res} 
@@ -496,26 +511,7 @@ export default function SearchApp() {
                           ))}
                         </div>
                       </div>
-                    )}
-
-                    {costlierResults.length > 0 && (
-                      <div>
-                        <h3 className="font-display text-2xl font-light text-textPrimary tracking-wide mb-8 border-b border-white/10 pb-4">
-                          Costlier Picks <span className="text-textMuted text-lg ml-2 font-body">$500+</span>
-                        </h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                          {costlierResults.map((res) => (
-                            <ResultCard 
-                              key={res.name} 
-                              result={res} 
-                              rank={rankMap.get(res.name) || 1}
-                              isCompared={compareCart.includes(res.name)}
-                              onToggleCompare={() => handleToggleCompare(res.name)}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                    ))}
 
                     {hasMore ? (
                       <div className="flex justify-center mt-12">

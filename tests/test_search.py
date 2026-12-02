@@ -56,6 +56,14 @@ class TestCosineSimilarity:
         result = cosine_similarity(a, b)
         assert len(result) == 5
 
+    def test_zero_corpus_row_returns_zero_not_nan(self):
+        a = np.array([1.0, 0.0])
+        b = np.array([[0.0, 0.0], [1.0, 0.0]])
+        result = cosine_similarity(a, b)
+        assert np.all(np.isfinite(result))
+        assert result[0] == pytest.approx(0.0)
+        assert result[1] == pytest.approx(1.0)
+
 
 # ---------------------------------------------------------------------------
 # acoustic_similarity
@@ -188,3 +196,37 @@ class TestHybridSearch:
             top_k=100
         )
         assert len(results) == 3
+
+    def test_blank_query_skips_embed_and_returns_finite(self, monkeypatch):
+        corpus_embs = self._make_corpus(3)
+        monkeypatch.setattr(
+            "backend.search.embed_texts",
+            lambda _texts: pytest.fail("blank query should not be embedded"),
+        )
+        results = hybrid_search(
+            query="   ",
+            inferred_profile=np.zeros(5),
+            corpus_texts=["a", "b", "c"],
+            corpus_embeddings=corpus_embs,
+            corpus_vectors=np.random.rand(3, 5),
+            alpha=0.5,
+            top_k=3,
+        )
+        assert len(results) == 3
+        assert all(np.isfinite(r[1]) for r in results)
+
+    def test_empty_corpus_returns_empty_without_embedding(self, monkeypatch):
+        monkeypatch.setattr(
+            "backend.search.embed_texts",
+            lambda _texts: pytest.fail("empty corpus should not embed query"),
+        )
+        results = hybrid_search(
+            query="warm bass",
+            inferred_profile=np.zeros(5),
+            corpus_texts=[],
+            corpus_embeddings=np.empty((0, 384)),
+            corpus_vectors=np.empty((0, 5)),
+            alpha=0.5,
+            top_k=3,
+        )
+        assert results == []

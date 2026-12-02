@@ -5,17 +5,18 @@ from __future__ import annotations
 from collections import OrderedDict
 import json
 import logging
+import math
 import os
 import threading
 import time
 
 import pydantic
 
+from .config import GEMINI_GENERATION_MODELS, GEMINI_TIMEOUT_MS, is_valid_api_key
+
 logger = logging.getLogger(__name__)
 
-_PLACEHOLDER_PREFIXES = ("your_", "YOUR_", "placeholder_")
-_PLACEHOLDER_EXACT = {"your_gemini_api_key_here"}
-_MODELS_TO_TRY = ["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-flash-latest"]
+_MODELS_TO_TRY = list(GEMINI_GENERATION_MODELS)
 PROFILE_CACHE_TTL_SECONDS = 3600
 PROFILE_CACHE_MAX_ENTRIES = 512
 _profile_cache: OrderedDict[str, tuple[float, dict[str, float]]] = OrderedDict()
@@ -40,18 +41,33 @@ class TargetProfile(pydantic.BaseModel):
     tonal_tilt: float
     bass_to_treble: float
 
+    @pydantic.field_validator("*")
+    @classmethod
+    def _validate_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("Target profile values must be finite numbers.")
+        return value
 
-PROMPT = """You are an audio engineering assistant. Convert this IEM search query into the requested acoustic target profile, relative to a neutral Harman target: {query!r}. Return only the schema values. Use 0.0 for unmentioned traits; do not invent product facts."""
+
+PROMPT = """You are an audio engineering assistant. Convert this IEM search query into the requested acoustic target profile, relative to a neutral Harman in-ear 2019 target: {query!r}.
+
+Field scales:
+- sub_bass (20-60 Hz), bass (60-250 Hz), low_mids (250-500 Hz), mids (500-2000 Hz), presence (2-6 kHz), treble (6-10 kHz), air (10-20 kHz): dB deviation from neutral (typically -6.0 to +6.0).
+- sibilance_risk: non-negative sharpness peak in 5-9 kHz (>= 0.0 only, never negative; 0.0 = smooth/no sibilance, 2.0-8.0 = crisp to sharp/sibilant).
+- tonal_tilt: log-frequency slope (negative -2.0 to -0.3 = warm/bass-tilted; positive +0.3 to +2.0 = bright/treble-tilted; 0.0 = neutral).
+- bass_to_treble: bass minus treble in dB (positive = bassier than treble; negative = brighter than bass).
+
+Return only the schema values. Use 0.0 for unmentioned traits; do not invent product facts."""
 
 
 def _is_real_key(api_key: str) -> bool:
-    return bool(api_key) and api_key not in _PLACEHOLDER_EXACT and not api_key.startswith(_PLACEHOLDER_PREFIXES)
+    return is_valid_api_key(api_key)
 
 
 def call_gemini_api(prompt: str, api_key: str) -> str:
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options={"timeout": GEMINI_TIMEOUT_MS})
     last_exc: Exception | None = None
     for model in _MODELS_TO_TRY:
         try:
@@ -62,6 +78,8 @@ def call_gemini_api(prompt: str, api_key: str) -> str:
                     temperature=0.0,
                 ),
             )
+            if not response.text:
+                raise RuntimeError(f"Gemini model {model} returned an empty response.")
             return response.text
         except Exception as exc:
             logger.warning("Gemini model %s failed: %s", model, exc)
@@ -104,6 +122,8 @@ def _cache_set(key: str, profile: dict[str, float]) -> None:
 def infer_target_profile(query: str) -> dict[str, float]:
     """Use Gemini once per normalized query/hour; safely fall back to neutral."""
     key = _cache_key(query)
+    if not key:
+        return dict(DEFAULT_PROFILE)
     if cached := _cache_get(key):
         return cached
 
@@ -117,5 +137,7 @@ def infer_target_profile(query: str) -> dict[str, float]:
     except Exception as exc:
         logger.warning("Gemini inference failed; using a neutral target profile: %s", exc)
         return dict(DEFAULT_PROFILE)
+    # sibilance_risk is non-negative by definition in features.py.
+    profile["sibilance_risk"] = max(0.0, profile["sibilance_risk"])
     _cache_set(key, profile)
     return profile

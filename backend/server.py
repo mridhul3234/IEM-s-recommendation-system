@@ -178,11 +178,12 @@ def search_api(
             inferred_features = json.loads(exact_features)
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail=f"Invalid exact_features JSON: {exc}") from exc
-        # Pure acoustic mode when there is no text query.
-        if not q.strip():
-            alpha = 0.0
     else:
         inferred_features = infer_target_profile(q)
+
+    # Pure acoustic mode when there is no text query.
+    if not q.strip():
+        alpha = 0.0
 
     try:
         inferred_vector = to_vector(inferred_features)

@@ -16,6 +16,8 @@ from pathlib import Path
 import tempfile
 from contextlib import contextmanager
 
+from .config import GEMINI_GENERATION_MODELS, GEMINI_TIMEOUT_MS, is_valid_api_key
+
 logger = logging.getLogger(__name__)
 
 PROMPT_TEMPLATE = """\
@@ -40,8 +42,7 @@ searching for an IEM by vibe rather than by spec.\
 
 _CACHE_FILE = Path(__file__).resolve().with_name("descriptions_cache.json")
 _LOCK_FILE = _CACHE_FILE.with_suffix(".lock")
-_PLACEHOLDER_PREFIXES = ("your_", "YOUR_")
-_FALLBACK_MODEL = "gemini-flash-latest"
+_DEFAULT_DESCRIPTION = "Measured frequency-response profile, shown relative to the Harman target."
 
 
 def _hash_features(features: dict[str, float]) -> str:
@@ -102,27 +103,42 @@ def _merge_and_save(entries: dict[str, str]) -> None:
 
 
 def _is_real_key(api_key: str) -> bool:
-    return bool(api_key) and not any(
-        api_key.startswith(p) for p in _PLACEHOLDER_PREFIXES
-    )
+    return is_valid_api_key(api_key)
 
 
-def _describe(features: dict[str, float], iem_name: str, cache: dict[str, str]) -> tuple[str, str | None]:
+def _generate_description(client, features: dict[str, float], iem_name: str) -> str | None:
+    prompt = PROMPT_TEMPLATE.format(**features)
+    for model in GEMINI_GENERATION_MODELS:
+        try:
+            response = client.models.generate_content(model=model, contents=prompt)
+            desc = (response.text or "").strip()
+            if desc:
+                return desc
+            logger.warning("Gemini model %s returned empty description for %s", model, iem_name)
+        except Exception as exc:
+            logger.warning("Gemini describe model %s failed for %s: %s", model, iem_name, exc)
+    return None
+
+
+def _describe(
+    features: dict[str, float],
+    iem_name: str,
+    cache: dict[str, str],
+    client=None,
+) -> tuple[str, str | None]:
     cache_key = f"{iem_name}_{_hash_features(features)}"
     if cache_key in cache:
         return cache[cache_key], None
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not _is_real_key(api_key):
         logger.info("No valid GEMINI_API_KEY — using fallback description for %s.", iem_name)
-        return "Measured frequency-response profile, shown relative to the Harman target.", None
-    from google import genai
-    client = genai.Client(api_key=api_key)
-    try:
-        response = client.models.generate_content(model=_FALLBACK_MODEL, contents=PROMPT_TEMPLATE.format(**features))
-        desc = response.text.strip()
-    except Exception as exc:
-        logger.warning("Gemini describe call failed for %s: %s", iem_name, exc)
-        return "Measured frequency-response profile, shown relative to the Harman target.", None
+        return _DEFAULT_DESCRIPTION, None
+    if client is None:
+        from google import genai
+        client = genai.Client(api_key=api_key, http_options={"timeout": GEMINI_TIMEOUT_MS})
+    desc = _generate_description(client, features, iem_name)
+    if not desc:
+        return _DEFAULT_DESCRIPTION, None
     cache[cache_key] = desc
     return desc, cache_key
 
@@ -130,10 +146,16 @@ def _describe(features: dict[str, float], iem_name: str, cache: dict[str, str]) 
 def describe_many(items: list[tuple[dict[str, float], str]]) -> list[str]:
     """Describe an ingestion batch with one cache read and, at most, one write."""
     cache = _load_cache()
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    client = None
+    if _is_real_key(api_key) and any(f"{name}_{_hash_features(feats)}" not in cache for feats, name in items):
+        from google import genai
+        client = genai.Client(api_key=api_key, http_options={"timeout": GEMINI_TIMEOUT_MS})
+
     new_entries: dict[str, str] = {}
     descriptions: list[str] = []
     for features, iem_name in items:
-        description, cache_key = _describe(features, iem_name, cache)
+        description, cache_key = _describe(features, iem_name, cache, client=client)
         descriptions.append(description)
         if cache_key:
             new_entries[cache_key] = description

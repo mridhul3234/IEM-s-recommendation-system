@@ -21,6 +21,8 @@ import time
 
 import numpy as np
 
+from .config import GEMINI_TIMEOUT_MS, is_valid_api_key
+
 logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).resolve().parent
@@ -106,15 +108,20 @@ def _embed_remote(texts: list[str]) -> list[list[float]]:
     from google import genai
     from google.genai import types
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key or api_key.lower().startswith(("your_", "placeholder_")):
+    if not is_valid_api_key(api_key):
         raise RuntimeError("GEMINI_API_KEY is required to generate embeddings.")
-    client = genai.Client(api_key=api_key)
 
-    all_vectors: list[list[float]] = []
+    all_vectors: list[list[float]] = [[0.0] * EMBEDDING_DIMENSION for _ in texts]
+    non_empty = [(idx, text) for idx, text in enumerate(texts) if text and text.strip()]
+    if not non_empty:
+        return all_vectors
+
+    client = genai.Client(api_key=api_key, http_options={"timeout": GEMINI_TIMEOUT_MS})
     batch_size = 100
 
-    for i in range(0, len(texts), batch_size):
-        chunk = texts[i : i + batch_size]
+    for i in range(0, len(non_empty), batch_size):
+        chunk_pairs = non_empty[i : i + batch_size]
+        chunk = [text for _, text in chunk_pairs]
         response = None
         for attempt in range(REMOTE_EMBED_RETRIES):
             try:
@@ -138,7 +145,8 @@ def _embed_remote(texts: list[str]) -> list[list[float]]:
         vectors = [list(embedding.values) for embedding in response.embeddings]
         if len(vectors) != len(chunk) or any(len(vector) != EMBEDDING_DIMENSION for vector in vectors):
             raise RuntimeError("Gemini returned embeddings with an unexpected shape.")
-        all_vectors.extend(vectors)
+        for (orig_idx, _), vector in zip(chunk_pairs, vectors):
+            all_vectors[orig_idx] = vector
 
     return all_vectors
 
@@ -163,7 +171,7 @@ def embed_texts(texts: list[str]) -> np.ndarray:
         return np.empty((0, EMBEDDING_DIMENSION), dtype=float)
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key or api_key.lower().startswith(("your_", "placeholder_")):
+    if not is_valid_api_key(api_key):
         logger.warning("Using deterministic local embeddings because Gemini is not configured.")
         return _offline_embeddings(texts)
 
@@ -173,6 +181,9 @@ def embed_texts(texts: list[str]) -> np.ndarray:
     missing_indices: list[int] = []
     with _cache_lock:
         for index, text in enumerate(texts):
+            if not text or not text.strip():
+                result[index] = [0.0] * EMBEDDING_DIMENSION
+                continue
             cached = cache.get(text)
             if cached is not None:
                 cache.move_to_end(text)

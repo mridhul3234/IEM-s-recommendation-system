@@ -133,3 +133,74 @@ def test_records_to_candidates_handles_string_and_missing_embeddings(monkeypatch
     assert iems[1][0] == "RPC IEM"
     assert embs.shape == (2, 384)
 
+
+def test_records_to_candidates_only_reembeds_missing_or_wrong_dim(monkeypatch):
+    from backend import search_repository
+
+    embedded_calls = []
+
+    def fake_embed(descs):
+        embedded_calls.append(list(descs))
+        return np.full((len(descs), 384), 0.5)
+
+    monkeypatch.setattr(search_repository, "embed_texts", fake_embed)
+
+    rec_valid = _record("Valid IEM")
+    rec_valid["embedding"] = [0.2] * 384
+
+    rec_wrong_dim = _record("Wrong Dim IEM")
+    rec_wrong_dim["description"] = "wrong dim description"
+    rec_wrong_dim["embedding"] = [0.3] * 10
+
+    iems, _descs, _vecs, embs = search_repository._records_to_candidates([rec_valid, rec_wrong_dim])
+
+    assert len(iems) == 2
+    assert embedded_calls == [["wrong dim description"]]
+    assert embs.shape == (2, 384)
+    assert np.allclose(embs[0], 0.2)
+    assert np.allclose(embs[1], 0.5)
+
+
+def test_filter_by_price_tier_skips_missing_and_invalid_prices():
+    from backend import search_repository
+
+    iems = [
+        ("Unpriced IEM", {"sub_bass": 0.0}),
+        ("None Price IEM", {"sub_bass": 0.0, "price": None}),
+        ("NaN Price IEM", {"sub_bass": 0.0, "price": float("nan")}),
+        ("Cheaper IEM", {"sub_bass": 0.0, "price": 199}),
+        ("Costlier IEM", {"sub_bass": 0.0, "price": 699}),
+    ]
+    descs = [name for name, _ in iems]
+    vecs = np.zeros((len(iems), 10))
+    embs = np.zeros((len(iems), 384))
+
+    cheaper_iems, _, _, _ = search_repository.filter_by_price_tier(iems, descs, vecs, embs, "cheaper")
+    assert [name for name, _ in cheaper_iems] == ["Cheaper IEM"]
+
+    costlier_iems, _, _, _ = search_repository.filter_by_price_tier(iems, descs, vecs, embs, "costlier")
+    assert [name for name, _ in costlier_iems] == ["Costlier IEM"]
+
+
+def test_embed_texts_skips_empty_strings_for_remote(monkeypatch):
+    from backend import embed
+
+    called_with = []
+
+    def fake_remote(texts):
+        called_with.append(list(texts))
+        return [[0.25] * embed.EMBEDDING_DIMENSION for _ in texts]
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyFakeButFormatCorrect12345678")
+    monkeypatch.setattr(embed, "_embed_remote", fake_remote)
+    monkeypatch.setattr(embed, "load_cache", lambda: {})
+    monkeypatch.setattr(embed, "_merge_and_save", lambda _entries: None)
+
+    result = embed.embed_texts(["", "   ", "warm bass test query"])
+
+    assert called_with == [["warm bass test query"]]
+    assert result.shape == (3, embed.EMBEDDING_DIMENSION)
+    assert np.all(result[0] == 0.0)
+    assert np.all(result[1] == 0.0)
+    assert np.allclose(result[2], 0.25)
+
